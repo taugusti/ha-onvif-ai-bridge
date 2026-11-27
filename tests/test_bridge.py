@@ -337,6 +337,58 @@ class MediaCleanupTest(unittest.TestCase):
         self.assertTrue(os.path.exists(new))
 
 
+class EventJournalTest(unittest.TestCase):
+    def test_journal_records_sources_delivery_and_silence(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            old = bridge.JOURNAL
+            bridge.JOURNAL = bridge.EventJournal("onvif_ai_bridge", root=root)
+            try:
+                cam = bridge.Camera({"name": "Indkørsel AI", "host": "10.99.98.125", "listen_port": 8201,
+                                     "ha_entities": "binary_sensor.pir"}, "10.99.98.216")
+                # camera AI ON -> translated response delivered to the NVR
+                resp = envelope("<tev:PullMessagesResponse>"
+                                + notif("tns1:RuleEngine/MotionDetector/Motion", "MyMotionDetectorRule1",
+                                        "IsMotion", "true")
+                                + "</tev:PullMessagesResponse>")
+                text = cam.inject_pull_response("/pp1", cam.translate_events(resp))
+                cam.note_delivery("/pp1", "10.99.98.238", text)
+                cam.note_delivery("/pp1", "10.99.98.238", text)          # same state: not repeated
+                # HA source changes, camera AI OFF: still ON for the NVR (aggregate)
+                cam.set_ha_state("binary_sensor.pir", True)
+                off = envelope("<tev:PullMessagesResponse>"
+                               + notif("tns1:RuleEngine/MotionDetector/Motion", "MyMotionDetectorRule1",
+                                       "IsMotion", "false")
+                               + "</tev:PullMessagesResponse>")
+                cam.note_delivery("/pp1", "10.99.98.238", cam.inject_pull_response("/pp1", cam.translate_events(off)))
+                cam.set_ha_state("binary_sensor.pir", False)
+                empty = envelope("<tev:PullMessagesResponse></tev:PullMessagesResponse>")
+                cam.note_delivery("/pp1", "10.99.98.238", cam.inject_pull_response("/pp1", empty))
+                # NVR stops polling, then comes back
+                bridge.check_nvr_silence([cam], cam.last_pull + 31)
+                bridge.check_nvr_silence([cam], cam.last_pull + 45)       # only once
+                cam.note_delivery("/pp1", "10.99.98.238", empty)
+                files = os.listdir(os.path.join(root, "onvif_ai_bridge"))
+                self.assertEqual(len(files), 1)
+                with open(os.path.join(root, "onvif_ai_bridge", files[0]), encoding="utf-8") as fh:
+                    recs = [json.loads(line) for line in fh]
+            finally:
+                bridge.JOURNAL = old
+        kinds = [(r["kind"], r.get("state", r.get("motion"))) for r in recs]
+        self.assertEqual(kinds, [("camera_ai", True), ("nvr_delivered", True), ("ha", True),
+                                 ("camera_ai", False), ("ha", False), ("nvr_delivered", False),
+                                 ("nvr_silent", None), ("nvr_back", None)])
+        self.assertEqual(recs[1]["client"], "10.99.98.238")
+        self.assertEqual(recs[0]["camera"], "Indkørsel AI")
+
+    def test_journal_off_by_default(self):
+        j = bridge.EventJournal("")
+        j.write("x", "c")
+        self.assertIsNone(j.dir)
+        self.assertIsNone(bridge.EventJournal("../etc").dir)
+
+
 class SharedCredentialsTest(unittest.TestCase):
     def test_only_named_cameras_get_shared_credentials(self):
         cfg = {"renew_username": "admin", "renew_password": "pw", "renew_credentials_for": " doorbell ai ",

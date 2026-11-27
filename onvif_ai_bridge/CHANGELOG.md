@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.0
+- `event_log` option (folder under /media, e.g. `onvif_ai_bridge`): JSON-lines journal per day with camera AI rule changes, Home Assistant source changes, the motion state actually delivered to the NVR (per PullPoint/push), and gaps where the NVR stopped polling for more than 30 s. Combine with `media_cleanup` to keep 30 days.
+
 ## 0.7.1
 - Top-level `ha_entities_override` (`Camera name=entity1,entity2; Other=...`) replaces a camera's `ha_entities` without editing the camera list.
 

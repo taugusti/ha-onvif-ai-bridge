@@ -61,6 +61,47 @@ CONSUMER_RE = re.compile(
     re.S)
 
 
+class EventJournal:
+    """Optional JSON-lines journal (one file per local day) under /media/<folder>.
+
+    Records what the cameras and Home Assistant reported, and what was actually
+    delivered to the NVR, so missed recordings can be investigated afterwards.
+    """
+
+    def __init__(self, folder="", root="/media"):
+        self.dir = None
+        folder = (folder or "").strip().strip("/")
+        if folder and ".." not in folder.split("/"):
+            self.dir = os.path.join(root, folder)
+        self.lock = threading.Lock()
+
+    def write(self, kind, camera, **fields):
+        if not self.dir:
+            return
+        now = time.time()
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
+               + f".{int(now * 1000) % 1000:03d}", "kind": kind, "camera": camera, **fields}
+        path = os.path.join(self.dir, time.strftime("%Y-%m-%d", time.localtime(now)) + ".jsonl")
+        try:
+            with self.lock:
+                os.makedirs(self.dir, exist_ok=True)
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            LOG.warning("Event journal write failed: %s", exc)
+
+
+JOURNAL = EventJournal()
+MOTION_ALARM_STATE_RE = re.compile(
+    r"tns1:VideoSource/MotionAlarm</(?:[\w.-]+:)?Topic>.*?Name=\"State\" Value=\"(\w+)\"", re.S)
+
+
+def delivered_motion(text):
+    """Last MotionAlarm State value in a response going to the NVR, or None."""
+    vals = MOTION_ALARM_STATE_RE.findall(text or "")
+    return (vals[-1].lower() in TRUE_VALUES) if vals else None
+
+
 def simple_items(xml):
     items = {}
     for name, value in SIMPLE_ITEM_RE.findall(xml):
@@ -107,6 +148,9 @@ class Camera:
         self.username = (cfg.get("username") or "").strip()
         self.password = cfg.get("password") or ""
         self.rules = {}          # rule name -> bool
+        self.delivered = {}      # PullPoint path -> last motion state the NVR received
+        self.last_pull = None    # monotonic time of the NVR's last PullMessages
+        self.nvr_silent = False
         self.lock = threading.Lock()
         self.push_targets = {}   # token -> original consumer URL
         self.stats = {"requests": 0, "ai_events": 0, "translated": 0,
@@ -183,6 +227,7 @@ class Camera:
         state = value.strip().lower() in TRUE_VALUES
         with self.lock:
             before = self.aggregate()
+            changed_rule = self.rules.get(rule) != state
             self.rules[rule] = state
             now = self.aggregate()
             self.stats["ai_events"] += 1
@@ -190,6 +235,9 @@ class Camera:
             self.stats["motion"] = now
             if now != before:
                 self.stats["last_ai_change"] = f"{utc} {'ON' if now else 'OFF'}"
+        if changed_rule:
+            JOURNAL.write("camera_ai", self.name, rule=rule, state=state, motion=now,
+                          camera_utc=utc, op=op)
         if now != before:
             LOG.info("%s: AI %s %s=%s -> motion %s (%s)", self.name, topic, rule,
                      state, "ON" if now else "off", op)
@@ -223,13 +271,29 @@ class Camera:
     def set_ha_state(self, entity_id, state):
         with self.lock:
             before = self.aggregate()
+            changed = self.rules.get(f"ha:{entity_id}") != state
             self.rules[f"ha:{entity_id}"] = state
             now = self.aggregate()
             self.stats["motion"] = now
             if now != before:
                 self.stats["last_ai_change"] = time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + ("ON" if now else "OFF")
+        if changed:
+            JOURNAL.write("ha", self.name, entity=entity_id, state=state, motion=now)
         if now != before:
             LOG.info("%s: HA %s=%s -> motion %s", self.name, entity_id, state, "ON" if now else "off")
+
+    def note_delivery(self, path, client, text):
+        """Journal motion state changes as seen by the NVR, and NVR polling gaps."""
+        self.last_pull = time.monotonic()
+        if self.nvr_silent:
+            self.nvr_silent = False
+            JOURNAL.write("nvr_back", self.name, client=client, path=path)
+        val = delivered_motion(text)
+        if val is None:
+            return
+        if self.delivered.get(path) != val:
+            self.delivered[path] = val
+            JOURNAL.write("nvr_delivered", self.name, client=client, path=path, motion=val)
 
     def inject_pull_response(self, path, text):
         """Add synthetic motion messages to a PullMessagesResponse when the HA-driven state changed."""
@@ -460,6 +524,8 @@ def make_handler(cam):
                 text = cam.translate_events(text)
                 text = cam.inject_pull_response(self.path, text)
                 data = text.encode("utf-8")
+                if status == 200 and "PullMessagesResponse" in text:
+                    cam.note_delivery(self.path, self.client_address[0], text)
             if (status == 200 and text_req and "PullMessages" in text_req
                     and cam.subscription_seconds > 0 and cam.renew_interval > 0):
                 self._maybe_renew(text_req, dict(headers))
@@ -518,6 +584,10 @@ def make_handler(cam):
                 return self._send(404, "Not Found", [], b"")
             text = body.decode("utf-8", "replace")
             text = cam.translate_events(text)
+            val = delivered_motion(text)
+            if val is not None and cam.delivered.get(token) != val:
+                cam.delivered[token] = val
+                JOURNAL.write("nvr_delivered", cam.name, client=target, path="push", motion=val)
             out = text.encode("utf-8")
             m = re.match(r"http://([^/:]+)(?::(\d+))?(/.*)?$", target)
             if not m:
@@ -647,6 +717,8 @@ def detect_host_ip():
 
 
 def serve(config):
+    global JOURNAL
+    JOURNAL = EventJournal(config.get("event_log") or "")
     advertise = config.get("advertise_host") or detect_host_ip()
     if not advertise:
         raise SystemExit("advertise_host not set and host IP could not be detected")
@@ -669,7 +741,30 @@ def serve(config):
                  "yes" if (cam.username and cam.password) else "no")
     start_ha_poller([cam for cam, _ in servers])
     start_media_cleanup(config.get("media_cleanup") or "")
+    if JOURNAL.dir:
+        LOG.info("Event journal: %s/<date>.jsonl", JOURNAL.dir)
+        for cam, _ in servers:
+            JOURNAL.write("bridge_start", cam.name, ha_entities=cam.ha_entities,
+                          source_topics=sorted(cam.source_topics))
+        start_nvr_watchdog([cam for cam, _ in servers])
     return servers
+
+
+def check_nvr_silence(cameras, now, limit=30):
+    """Journal cameras the NVR has stopped polling for more than `limit` seconds."""
+    for cam in cameras:
+        if cam.last_pull is not None and not cam.nvr_silent and now - cam.last_pull > limit:
+            cam.nvr_silent = True
+            JOURNAL.write("nvr_silent", cam.name, seconds=round(now - cam.last_pull))
+
+
+def start_nvr_watchdog(cameras, interval=10):
+    def loop():
+        while True:
+            time.sleep(interval)
+            check_nvr_silence(cameras, time.monotonic())
+
+    threading.Thread(target=loop, name="nvr-watchdog", daemon=True).start()
 
 
 def apply_shared_credentials(config):
