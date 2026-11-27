@@ -495,6 +495,8 @@ def make_handler(cam):
                                    "topics_seen": cam.topics_seen},
                                   indent=2).encode()
                 return self._send(200, "OK", [("Content-Type", "application/json")], data)
+            if self.path.startswith("/__journal") and self.command == "GET":
+                return self._journal()
 
             text_req = None
             if body and is_xml(body, self.headers.get("Content-Type")):
@@ -538,6 +540,24 @@ def make_handler(cam):
                     LOG.debug("%s: response body %s: %s", cam.name, req_op,
                               compact(text)[:cam.trace_chars])
             self._send(status, reason, rheaders, data)
+
+        def _journal(self):
+            """GET /__journal?date=YYYY-MM-DD: that day's journal lines for this camera (or all with all=1)."""
+            q = dict(p.split("=", 1) for p in self.path.partition("?")[2].split("&") if "=" in p)
+            day = q.get("date") or time.strftime("%Y-%m-%d")
+            if not JOURNAL.dir or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                return self._send(404, "Not Found", [("Content-Type", "text/plain")], b"no journal")
+            path = os.path.join(JOURNAL.dir, day + ".jsonl")
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    lines = fh.readlines()
+            except OSError:
+                lines = []
+            if q.get("all") != "1":
+                tag = json.dumps(cam.name, ensure_ascii=False)
+                lines = [ln for ln in lines if f'"camera": {tag}' in ln]
+            data = "".join(lines).encode("utf-8")
+            return self._send(200, "OK", [("Content-Type", "application/x-ndjson; charset=utf-8")], data)
 
         def _maybe_renew(self, pull_req, headers):
             now = time.monotonic()
