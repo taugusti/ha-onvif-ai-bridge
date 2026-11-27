@@ -382,6 +382,27 @@ class EventJournalTest(unittest.TestCase):
         self.assertEqual(recs[1]["client"], "10.99.98.238")
         self.assertEqual(recs[0]["camera"], "Indkørsel AI")
 
+    def test_camera_ai_fires_ha_event(self):
+        fired = []
+        old = bridge.HA_EVENTS
+        bridge.HA_EVENTS = bridge.HAEvents()
+        bridge.HA_EVENTS.fire = lambda **d: fired.append(d)
+        try:
+            cam = bridge.Camera({"name": "Indkørsel AI", "host": "10.99.98.125", "listen_port": 8201},
+                                "10.99.98.216")
+            body = envelope("<tev:PullMessagesResponse>" + notif(
+                "tns1:RuleEngine/MotionDetector/Motion", "MyMotionDetectorRule1", "IsMotion", "true")
+                + "</tev:PullMessagesResponse>")
+            cam.translate_events(body)
+            cam.translate_events(body)                       # unchanged rule: no second event
+        finally:
+            bridge.HA_EVENTS = old
+        self.assertEqual(fired, [{"camera": "Indkørsel AI", "rule": "Motion:MyMotionDetectorRule1",
+                                  "state": True, "motion": True, "op": "Changed"}])
+
+    def test_ha_events_disabled_by_default(self):
+        bridge.HAEvents().fire(camera="x")                   # no queue: silently ignored
+
     def test_journal_off_by_default(self):
         j = bridge.EventJournal("")
         j.write("x", "c")

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.2
+- `fire_ha_events: true`: every camera AI rule change is fired as Home Assistant event `onvif_ai_bridge_ai` (`camera`, `rule`, `state`, `motion`, `op`), so automations can react to the camera's own AI (e.g. take snapshots).
+
 ## 0.8.1
 - `GET /__journal?date=YYYY-MM-DD` on a camera's bridge port returns that camera's journal lines for the day (`&all=1` for every camera).
 

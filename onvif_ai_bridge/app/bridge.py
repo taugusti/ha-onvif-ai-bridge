@@ -238,6 +238,7 @@ class Camera:
         if changed_rule:
             JOURNAL.write("camera_ai", self.name, rule=rule, state=state, motion=now,
                           camera_utc=utc, op=op)
+            HA_EVENTS.fire(camera=self.name, rule=rule, state=state, motion=now, op=op)
         if now != before:
             LOG.info("%s: AI %s %s=%s -> motion %s (%s)", self.name, topic, rule,
                      state, "ON" if now else "off", op)
@@ -677,6 +678,52 @@ def start_tcp_relay(cam):
     return srv
 
 
+class HAEvents:
+    """Fires Home Assistant events (in order, from one worker thread) when enabled."""
+
+    EVENT_TYPE = "onvif_ai_bridge_ai"
+
+    def __init__(self):
+        self.queue = None
+
+    def start(self):
+        import queue
+        token = os.environ.get("SUPERVISOR_TOKEN")
+        if not token:
+            LOG.error("fire_ha_events set but no SUPERVISOR_TOKEN (homeassistant_api missing?)")
+            return
+        self.queue = queue.Queue(maxsize=1000)
+
+        def loop():
+            while True:
+                data = self.queue.get()
+                try:
+                    conn = http.client.HTTPConnection("supervisor", 80, timeout=5)
+                    conn.request("POST", f"/core/api/events/{self.EVENT_TYPE}", body=json.dumps(data),
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    if resp.status != 200:
+                        LOG.warning("Firing HA event failed: HTTP %s", resp.status)
+                except Exception as exc:
+                    LOG.warning("Firing HA event failed: %s", exc)
+
+        threading.Thread(target=loop, name="ha-events", daemon=True).start()
+        LOG.info("Camera AI changes are fired as Home Assistant event '%s'", self.EVENT_TYPE)
+
+    def fire(self, **data):
+        if self.queue is not None:
+            try:
+                self.queue.put_nowait(data)
+            except Exception:
+                LOG.warning("HA event queue full, event dropped")
+
+
+HA_EVENTS = HAEvents()
+
+
 def start_ha_poller(cameras, interval=1.0):
     """Poll Home Assistant entity states through the Supervisor API."""
     token = os.environ.get("SUPERVISOR_TOKEN")
@@ -760,6 +807,8 @@ def serve(config):
                  ", ".join(sorted(cam.source_topics)), cam.suppress_basic,
                  "yes" if (cam.username and cam.password) else "no")
     start_ha_poller([cam for cam, _ in servers])
+    if config.get("fire_ha_events"):
+        HA_EVENTS.start()
     start_media_cleanup(config.get("media_cleanup") or "")
     if JOURNAL.dir:
         LOG.info("Event journal: %s/<date>.jsonl", JOURNAL.dir)
