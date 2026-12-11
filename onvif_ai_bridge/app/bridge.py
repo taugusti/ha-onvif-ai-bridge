@@ -925,7 +925,7 @@ def apply_shared_credentials(config):
                 and not (cfg.get("username") and cfg.get("password")):
             cfg["username"], cfg["password"] = user, pw
         out.append(cfg)
-    return apply_ha_entities_override(config, out)
+    return apply_verify_also(config, apply_ha_entities_override(config, out))
 
 
 def parse_extra_cameras(spec):
@@ -952,6 +952,17 @@ def parse_extra_cameras(spec):
         except ValueError:
             LOG.error("extra_cameras: cannot parse '%s'", part.strip())
     return cams
+
+
+def apply_verify_also(config, cameras):
+    """Top-level verify_also: 'Camera name, Other': also send these cameras' basic motion
+    to HA for verification (e.g. animal check), on top of their own AI. Basic motion is
+    still not forwarded to the NVR."""
+    names = {n.strip().lower() for n in (config.get("verify_also") or "").split(",") if n.strip()}
+    for cfg in cameras:
+        if (cfg.get("name") or "").strip().lower() in names and not cfg.get("verify_topics"):
+            cfg["verify_topics"] = ",".join(sorted(BASIC_MOTION_TOPICS))
+    return cameras
 
 
 def apply_ha_entities_override(config, cameras):

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.2
+- Top-level `verify_also` (`Camera name, Other`): also fire these cameras' basic motion as `onvif_ai_bridge_motion` for HA verification (e.g. an animal check for cameras whose AI only knows people and vehicles). Their own AI still drives the NVR; basic motion is still not forwarded.
+
 ## 0.9.1
 - `accept_refused_sets` (default `SetImagingSettings` for `extra_cameras`): when the camera refuses one of these setting calls for an authenticated NVR request (e.g. a Hikvision ONVIF user without operator rights), the bridge answers the NVR with an empty success response. Ajax otherwise restarts its camera setup every ~11 s and shows the camera offline. Camera settings are not changed; each case is logged with the ONVIF user name and journalled as `set_refused`.
 

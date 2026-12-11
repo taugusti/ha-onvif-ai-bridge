@@ -455,6 +455,17 @@ class SharedCredentialsTest(unittest.TestCase):
         self.assertEqual(cam.accept_refused_sets, {"SetImagingSettings"})
 
 
+    def test_verify_also(self):
+        cfg = {"verify_also": "gårdhave ai", "cameras": [
+            {"name": "Gårdhave AI", "host": "10.99.98.249", "listen_port": 8202},
+            {"name": "Indkørsel AI", "host": "10.99.98.125", "listen_port": 8201}]}
+        out = bridge.apply_shared_credentials(cfg)
+        cam = bridge.Camera(out[0], "10.99.98.216")
+        self.assertEqual(cam.verify_topics, bridge.BASIC_MOTION_TOPICS)
+        self.assertEqual(cam.source_topics, set(bridge.DEFAULT_SOURCE_TOPICS))
+        self.assertNotIn("verify_topics", out[1])
+
+
 class VerifyModeTest(unittest.TestCase):
     def test_basic_motion_goes_to_ha_not_nvr(self):
         fired = []
