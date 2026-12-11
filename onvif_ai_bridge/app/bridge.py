@@ -131,6 +131,14 @@ class Camera:
             vt = [t.strip() for t in vt.split(",") if t.strip()]
         self.verify_topics = set(vt)
         self.verify_state = {}   # topic:rule -> bool
+        # Setting calls the NVR insists on but the camera refuses for its ONVIF user
+        # (Ajax retries its whole setup forever when SetImagingSettings fails). The
+        # refusal is answered with an empty success response instead; nothing changes
+        # on the camera.
+        acc = cfg.get("accept_refused_sets") or []
+        if isinstance(acc, str):
+            acc = [t.strip() for t in acc.split(",") if t.strip()]
+        self.accept_refused_sets = set(acc)
         self.topics_seen = {}    # topic -> number of messages (for discovery)
         ents = cfg.get("ha_entities") or []
         if isinstance(ents, str):
@@ -456,6 +464,20 @@ BODY_OP_RE = re.compile(r"<(?:[\w.-]+:)?Body\b[^>]*>\s*<(?:[\w.-]+:)?([\w-]+)", 
 NS_DECL_RE = re.compile(r'\s+xmlns(?::[\w.-]+)?="[^"]*"')
 
 
+SET_NAMESPACES = {
+    "SetImagingSettings": "http://www.onvif.org/ver20/imaging/wsdl",
+    "SetVideoEncoderConfiguration": "http://www.onvif.org/ver20/media/wsdl",
+    "SetOSD": "http://www.onvif.org/ver20/media/wsdl",
+}
+
+
+def refused_set_response(op):
+    ns = SET_NAMESPACES.get(op, "http://www.onvif.org/ver10/device/wsdl")
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:r="' + ns + '">'
+            '<s:Body><r:' + op + 'Response/></s:Body></s:Envelope>')
+
+
 def soap_op(text):
     m = BODY_OP_RE.search(text or "")
     return m.group(1) if m else "?"
@@ -577,6 +599,18 @@ def make_handler(cam):
                 if text and (cam.trace or "Fault" in resp_op):
                     LOG.debug("%s: response body %s: %s", cam.name, req_op,
                               compact(text)[:cam.trace_chars])
+            if (status in (400, 401) and text_req and cam.accept_refused_sets
+                    and soap_op(text_req) in cam.accept_refused_sets
+                    and ("Authorization" in self.headers or "UsernameToken" in text_req)):
+                op = soap_op(text_req)
+                um = (re.search(r'username="([^"]*)"', self.headers.get("Authorization", ""))
+                      or re.search(r"<(?:[\w.-]+:)?Username>([^<]*)<", text_req))
+                user = um.group(1) if um else "?"
+                LOG.info("%s: camera refused %s for ONVIF user '%s' (HTTP %s); answering the NVR "
+                         "with success, camera settings unchanged", cam.name, op, user, status)
+                JOURNAL.write("set_refused", cam.name, op=op, status=status, user=user)
+                data = refused_set_response(op).encode("utf-8")
+                return self._send(200, "OK", [("Content-Type", "application/soap+xml; charset=utf-8")], data)
             self._send(status, reason, rheaders, data)
 
         def _journal(self):
@@ -913,7 +947,8 @@ def parse_extra_cameras(spec):
             cams.append({"name": name.strip(), "host": host.strip(), "port": int(port),
                          "listen_port": int(listen.strip()), "suppress_basic_motion": True,
                          "source_topics": "none",
-                         "verify_topics": ",".join(sorted(BASIC_MOTION_TOPICS))})
+                         "verify_topics": ",".join(sorted(BASIC_MOTION_TOPICS)),
+                         "accept_refused_sets": "SetImagingSettings"})
         except ValueError:
             LOG.error("extra_cameras: cannot parse '%s'", part.strip())
     return cams

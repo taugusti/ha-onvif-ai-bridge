@@ -1,5 +1,5 @@
 name: ONVIF AI Bridge
-version: "0.9.0"
+version: "0.9.1"
 slug: onvif_ai_bridge
 description: Turns camera AI detections (e.g. Milesight human/vehicle) into plain ONVIF motion events for NVRs such as Ajax
 url: https://github.com/taugusti/ha-onvif-ai-bridge
@@ -78,6 +78,7 @@ schema:
       relay_rtsp: bool?
       source_topics: str?
       verify_topics: str?
+      accept_refused_sets: str?
       ha_entities: str?
       subscription_seconds: int?
       renew_interval: int?

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.1
+- `accept_refused_sets` (default `SetImagingSettings` for `extra_cameras`): when the camera refuses one of these setting calls for an authenticated NVR request (e.g. a Hikvision ONVIF user without operator rights), the bridge answers the NVR with an empty success response. Ajax otherwise restarts its camera setup every ~11 s and shows the camera offline. Camera settings are not changed; each case is logged with the ONVIF user name and journalled as `set_refused`.
+
 ## 0.9.0
 - Verify mode for cameras without usable AI (e.g. Hikvision): topics in a camera's `verify_topics` are never forwarded to the NVR. Their on/off state is journalled (`camera_motion`) and fired as Home Assistant event `onvif_ai_bridge_motion` (`camera`, `state`, `topic`) when `fire_ha_events` is on. HA verifies (e.g. image check) and answers through `ha_entities`.
 - Top-level `extra_cameras` (`Name=host[:port]@listen_port; ...`) adds such cameras without editing the camera list. They get `source_topics: none`, the basic motion topics as `verify_topics`, and `suppress_basic_motion`. Combine with `ha_entities_override`.

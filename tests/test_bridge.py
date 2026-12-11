@@ -446,6 +446,15 @@ class SharedCredentialsTest(unittest.TestCase):
         self.assertEqual(cam.verify_topics, bridge.BASIC_MOTION_TOPICS)
 
 
+    def test_refused_set_response(self):
+        r = bridge.refused_set_response("SetImagingSettings")
+        self.assertIn("SetImagingSettingsResponse", r)
+        self.assertIn("http://www.onvif.org/ver20/imaging/wsdl", r)
+        self.assertEqual(bridge.soap_op(r), "SetImagingSettingsResponse")
+        cam = bridge.Camera(bridge.parse_extra_cameras("Øst AI=10.99.98.75@8206")[0], "10.99.98.216")
+        self.assertEqual(cam.accept_refused_sets, {"SetImagingSettings"})
+
+
 class VerifyModeTest(unittest.TestCase):
     def test_basic_motion_goes_to_ha_not_nvr(self):
         fired = []
