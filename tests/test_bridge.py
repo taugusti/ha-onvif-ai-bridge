@@ -466,6 +466,11 @@ class SharedCredentialsTest(unittest.TestCase):
         self.assertNotIn("verify_topics", out[1])
 
 
+    def test_cleanup_www(self):
+        self.assertEqual(bridge.parse_cleanup("nummerplader:30, www/vildt:30, www:5, wwwx:3, www/../x:1"),
+                         [("/media/nummerplader", 30), ("/homeassistant/www/vildt", 30)])
+
+
 class VerifyModeTest(unittest.TestCase):
     def test_basic_motion_goes_to_ha_not_nvr(self):
         fired = []

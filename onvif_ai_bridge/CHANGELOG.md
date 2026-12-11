@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.3
+- `media_cleanup` can also clean subfolders of Home Assistant's `www` folder (`www/vildt:30`), e.g. public copies of snapshots shown in a notification log. Needs the new `homeassistant_config` map; only `www/<subfolder>` is accepted.
+
 ## 0.9.2
 - Top-level `verify_also` (`Camera name, Other`): also fire these cameras' basic motion as `onvif_ai_bridge_motion` for HA verification (e.g. an animal check for cameras whose AI only knows people and vehicles). Their own AI still drives the NVR; basic motion is still not forwarded.
 

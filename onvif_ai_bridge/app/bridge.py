@@ -987,7 +987,10 @@ def apply_ha_entities_override(config, cameras):
 
 
 def parse_cleanup(spec):
-    """'nummerplader:30, other:7' -> [('/media/nummerplader', 30), ...] (only below /media)."""
+    """'nummerplader:30, www/vildt:30' -> [('/media/nummerplader', 30), ('/homeassistant/www/vildt', 30)].
+
+    Only folders below /media, or below the Home Assistant config's www folder when
+    the name starts with 'www/' (needs the homeassistant_config map)."""
     rules = []
     for part in str(spec).split(","):
         part = part.strip()
@@ -997,8 +1000,14 @@ def parse_cleanup(spec):
         name = name.strip().strip("/")
         if not name or ".." in name.split("/"):
             continue
+        if name.startswith("www/") and len(name) > 4:
+            root = "/homeassistant"
+        elif name == "www" or name.startswith("www"):
+            continue
+        else:
+            root = "/media"
         try:
-            rules.append((os.path.join("/media", name), max(1, int(days))))
+            rules.append((os.path.join(root, name), max(1, int(days))))
         except ValueError:
             continue
     return rules

@@ -1,5 +1,5 @@
 name: ONVIF AI Bridge
-version: "0.9.2"
+version: "0.9.3"
 slug: onvif_ai_bridge
 description: Turns camera AI detections (e.g. Milesight human/vehicle) into plain ONVIF motion events for NVRs such as Ajax
 url: https://github.com/taugusti/ha-onvif-ai-bridge
@@ -52,6 +52,7 @@ ports_description:
   554/tcp: Optional RTSP relay on the standard port (for NVRs that ignore the port in the stream URL)
 map:
   - media:rw
+  - homeassistant_config:rw
 options:
   advertise_host: ""
   log_level: info
