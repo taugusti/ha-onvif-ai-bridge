@@ -1,5 +1,5 @@
 name: ONVIF AI Bridge
-version: "0.8.2"
+version: "0.9.0"
 slug: onvif_ai_bridge
 description: Turns camera AI detections (e.g. Milesight human/vehicle) into plain ONVIF motion events for NVRs such as Ajax
 url: https://github.com/taugusti/ha-onvif-ai-bridge
@@ -19,6 +19,7 @@ ports:
   8206/tcp: 8206
   8207/tcp: 8207
   8208/tcp: 8208
+  8209/tcp: 8209
   9201/tcp: 9201
   9202/tcp: 9202
   9203/tcp: 9203
@@ -27,6 +28,7 @@ ports:
   9206/tcp: 9206
   9207/tcp: 9207
   9208/tcp: 9208
+  9209/tcp: 9209
   554/tcp: null
 ports_description:
   8201/tcp: Bridged camera 1 (ONVIF)
@@ -37,6 +39,7 @@ ports_description:
   8206/tcp: Bridged camera 6 (ONVIF)
   8207/tcp: Bridged camera 7 (ONVIF)
   8208/tcp: Bridged camera 8 (ONVIF)
+  8209/tcp: Bridged camera 9 (ONVIF)
   9201/tcp: Bridged camera 1 (RTSP video relay)
   9202/tcp: Bridged camera 2 (RTSP video relay)
   9203/tcp: Bridged camera 3 (RTSP video relay)
@@ -45,6 +48,7 @@ ports_description:
   9206/tcp: Bridged camera 6 (RTSP video relay)
   9207/tcp: Bridged camera 7 (RTSP video relay)
   9208/tcp: Bridged camera 8 (RTSP video relay)
+  9209/tcp: Bridged camera 9 (RTSP video relay)
   554/tcp: Optional RTSP relay on the standard port (for NVRs that ignore the port in the stream URL)
 map:
   - media:rw
@@ -59,6 +63,7 @@ schema:
   event_log: str?
   fire_ha_events: bool?
   ha_entities_override: str?
+  extra_cameras: str?
   renew_credentials_for: str?
   renew_username: str?
   renew_password: password?
@@ -66,12 +71,13 @@ schema:
     - name: str
       host: str
       port: port?
-      listen_port: int(8201,8208)
+      listen_port: int(8201,8209)
       suppress_basic_motion: bool?
       trace: bool?
       trace_chars: int?
       relay_rtsp: bool?
       source_topics: str?
+      verify_topics: str?
       ha_entities: str?
       subscription_seconds: int?
       renew_interval: int?

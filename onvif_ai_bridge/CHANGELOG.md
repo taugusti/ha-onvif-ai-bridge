@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+- Verify mode for cameras without usable AI (e.g. Hikvision): topics in a camera's `verify_topics` are never forwarded to the NVR. Their on/off state is journalled (`camera_motion`) and fired as Home Assistant event `onvif_ai_bridge_motion` (`camera`, `state`, `topic`) when `fire_ha_events` is on. HA verifies (e.g. image check) and answers through `ha_entities`.
+- Top-level `extra_cameras` (`Name=host[:port]@listen_port; ...`) adds such cameras without editing the camera list. They get `source_topics: none`, the basic motion topics as `verify_topics`, and `suppress_basic_motion`. Combine with `ha_entities_override`.
+- `source_topics: none` disables forwarding of camera AI.
+- Port 8209/9209 (camera 9). `/__status` shows `verify_topics`, `verify_state` and `ha_entities`.
+
 ## 0.8.2
 - `fire_ha_events: true`: every camera AI rule change is fired as Home Assistant event `onvif_ai_bridge_ai` (`camera`, `rule`, `state`, `motion`, `op`), so automations can react to the camera's own AI (e.g. take snapshots).
 

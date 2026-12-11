@@ -40,3 +40,16 @@ Status per camera: `http://<HA-IP>:<listen_port>/__status`
 ## Cameras without AI over ONVIF
 
 Some cameras (e.g. Reolink) only expose AI detections through their own API. If Home Assistant already has them as binary sensors, list them in `ha_entities` (comma separated). Whenever one of them is `on`, the NVR receives a motion event from the bridged camera. Combine with `suppress_basic_motion: true` so the camera's pixel motion is ignored.
+
+
+## Cameras without usable AI (verify mode, 0.9.0)
+
+Cameras whose own motion detection gives too many false alarms (e.g. Hikvision without AcuSense) can be bridged so that their motion is checked by Home Assistant first:
+
+```yaml
+fire_ha_events: true
+extra_cameras: "Øst AI=10.99.98.75@8206; Terrasse vest AI=10.99.98.146@8207"
+ha_entities_override: "Øst AI=input_boolean.ost_bekraeftet; Terrasse vest AI=input_boolean.terrasse_vest_bekraeftet"
+```
+
+The camera's `VideoSource/MotionAlarm` and `CellMotionDetector/Motion` are removed from what the NVR receives and fired as HA event `onvif_ai_bridge_motion` (`camera`, `state`). An automation takes snapshots, asks an AI task whether a person or large animal is visible, and turns the camera's input_boolean on; the NVR then gets motion from that. Add the camera in the NVR with the bridge's address and port (like the other bridged cameras). The NVR must poll events for the bridge to see the camera's motion.

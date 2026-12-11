@@ -122,7 +122,15 @@ class Camera:
         topics = cfg.get("source_topics") or DEFAULT_SOURCE_TOPICS
         if isinstance(topics, str):
             topics = [t.strip() for t in topics.split(",") if t.strip()]
-        self.source_topics = set(topics)
+        self.source_topics = {t for t in topics if t.lower() != "none"}
+        # Verify mode: these camera topics are NOT forwarded to the NVR. Their state is
+        # journalled and fired as HA event onvif_ai_bridge_motion so HA can verify it
+        # (e.g. with an image check) and answer through ha_entities.
+        vt = cfg.get("verify_topics") or []
+        if isinstance(vt, str):
+            vt = [t.strip() for t in vt.split(",") if t.strip()]
+        self.verify_topics = set(vt)
+        self.verify_state = {}   # topic:rule -> bool
         self.topics_seen = {}    # topic -> number of messages (for discovery)
         ents = cfg.get("ha_entities") or []
         if isinstance(ents, str):
@@ -200,6 +208,10 @@ class Camera:
             self.topics_seen[topic] = self.topics_seen.get(topic, 0) + 1
             if topic in self.source_topics:
                 return self._translate_block(block, wsnt, topic)
+            if topic in self.verify_topics:
+                self._verify_block(block, topic)
+                self.stats["suppressed"] += 1
+                return ""
             if self.suppress_basic and topic in BASIC_MOTION_TOPICS:
                 self.stats["suppressed"] += 1
                 LOG.debug("%s: suppressed camera basic motion event %s", self.name, topic)
@@ -267,6 +279,28 @@ class Camera:
                        ("VideoAnalyticsConfigurationToken", vac),
                        ("Rule", "MyCellMotionDetectorRule")],
                       [("IsMotion", v)]))
+
+    def _verify_block(self, block, topic):
+        """Camera motion to be verified by HA: journal + HA event, never forwarded."""
+        items = simple_items(block)
+        value = None
+        for key in ("IsMotion", "State"):
+            if key in items:
+                value = items[key]
+                break
+        if value is None:
+            return
+        state = value.strip().lower() in TRUE_VALUES
+        key = f"{topic.rsplit('/', 1)[-1]}:{items.get('Rule', items.get('Source', '-'))}"
+        with self.lock:
+            before = any(self.verify_state.values())
+            self.verify_state[key] = state
+            now = any(self.verify_state.values())
+        if now != before:
+            JOURNAL.write("camera_motion", self.name, topic=topic, state=now)
+            HA_EVENTS.fire(event_type=HAEvents.MOTION_EVENT_TYPE, camera=self.name, state=now, topic=topic)
+            LOG.info("%s: camera motion %s (sent to HA for verification, not to the NVR)",
+                     self.name, "ON" if now else "off")
 
     # ---- AI from Home Assistant entities -------------------------------
     def set_ha_state(self, entity_id, state):
@@ -493,6 +527,9 @@ def make_handler(cam):
             if self.path == "/__status" and self.command == "GET":
                 data = json.dumps({"camera": cam.name, "rules": cam.rules, **cam.stats,
                                    "source_topics": sorted(cam.source_topics),
+                                   "verify_topics": sorted(cam.verify_topics),
+                                   "verify_state": cam.verify_state,
+                                   "ha_entities": cam.ha_entities,
                                    "topics_seen": cam.topics_seen},
                                   indent=2).encode()
                 return self._send(200, "OK", [("Content-Type", "application/json")], data)
@@ -682,6 +719,7 @@ class HAEvents:
     """Fires Home Assistant events (in order, from one worker thread) when enabled."""
 
     EVENT_TYPE = "onvif_ai_bridge_ai"
+    MOTION_EVENT_TYPE = "onvif_ai_bridge_motion"
 
     def __init__(self):
         self.queue = None
@@ -696,10 +734,10 @@ class HAEvents:
 
         def loop():
             while True:
-                data = self.queue.get()
+                event_type, data = self.queue.get()
                 try:
                     conn = http.client.HTTPConnection("supervisor", 80, timeout=5)
-                    conn.request("POST", f"/core/api/events/{self.EVENT_TYPE}", body=json.dumps(data),
+                    conn.request("POST", f"/core/api/events/{event_type}", body=json.dumps(data),
                                  headers={"Authorization": f"Bearer {token}",
                                           "Content-Type": "application/json"})
                     resp = conn.getresponse()
@@ -713,10 +751,10 @@ class HAEvents:
         threading.Thread(target=loop, name="ha-events", daemon=True).start()
         LOG.info("Camera AI changes are fired as Home Assistant event '%s'", self.EVENT_TYPE)
 
-    def fire(self, **data):
+    def fire(self, event_type=None, **data):
         if self.queue is not None:
             try:
-                self.queue.put_nowait(data)
+                self.queue.put_nowait((event_type or self.EVENT_TYPE, data))
             except Exception:
                 LOG.warning("HA event queue full, event dropped")
 
@@ -814,7 +852,8 @@ def serve(config):
         LOG.info("Event journal: %s/<date>.jsonl", JOURNAL.dir)
         for cam, _ in servers:
             JOURNAL.write("bridge_start", cam.name, ha_entities=cam.ha_entities,
-                          source_topics=sorted(cam.source_topics))
+                          source_topics=sorted(cam.source_topics),
+                          verify_topics=sorted(cam.verify_topics))
         start_nvr_watchdog([cam for cam, _ in servers])
     return servers
 
@@ -846,13 +885,38 @@ def apply_shared_credentials(config):
     pw = config.get("renew_password") or ""
     names = {n.strip().lower() for n in (config.get("renew_credentials_for") or "").split(",") if n.strip()}
     out = []
-    for cfg in config.get("cameras", []):
+    for cfg in list(config.get("cameras", [])) + parse_extra_cameras(config.get("extra_cameras") or ""):
         cfg = dict(cfg)
         if user and pw and (cfg.get("name") or "").strip().lower() in names \
                 and not (cfg.get("username") and cfg.get("password")):
             cfg["username"], cfg["password"] = user, pw
         out.append(cfg)
     return apply_ha_entities_override(config, out)
+
+
+def parse_extra_cameras(spec):
+    """Top-level extra_cameras: 'Name=host[:port]@listen_port; ...'.
+
+    For cameras without usable AI (e.g. Hikvision): their own motion is not forwarded
+    to the NVR but sent to HA for verification (verify mode); the NVR gets motion only
+    from ha_entities (set with ha_entities_override). No credentials are stored.
+    """
+    cams = []
+    for part in spec.split(";"):
+        if "=" not in part or "@" not in part:
+            continue
+        name, rest = part.split("=", 1)
+        addr, listen = rest.rsplit("@", 1)
+        addr = addr.strip()
+        host, port = (addr.rsplit(":", 1) + ["80"])[:2] if ":" in addr else (addr, "80")
+        try:
+            cams.append({"name": name.strip(), "host": host.strip(), "port": int(port),
+                         "listen_port": int(listen.strip()), "suppress_basic_motion": True,
+                         "source_topics": "none",
+                         "verify_topics": ",".join(sorted(BASIC_MOTION_TOPICS))})
+        except ValueError:
+            LOG.error("extra_cameras: cannot parse '%s'", part.strip())
+    return cams
 
 
 def apply_ha_entities_override(config, cameras):

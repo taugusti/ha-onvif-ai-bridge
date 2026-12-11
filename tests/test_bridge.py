@@ -432,5 +432,43 @@ class SharedCredentialsTest(unittest.TestCase):
         self.assertEqual(cfg["cameras"][0]["ha_entities"], "binary_sensor.pir")
 
 
+    def test_extra_cameras(self):
+        cfg = {"extra_cameras": "Øst AI=10.99.98.75@8206; Nordøst AI=10.99.98.113:8080@8209; bad",
+               "ha_entities_override": "Øst AI=input_boolean.ost",
+               "cameras": [{"name": "Doorbell AI", "host": "10.99.98.239", "listen_port": 8205}]}
+        out = bridge.apply_shared_credentials(cfg)
+        self.assertEqual([c["name"] for c in out], ["Doorbell AI", "Øst AI", "Nordøst AI"])
+        self.assertEqual((out[1]["host"], out[1]["port"], out[1]["listen_port"]), ("10.99.98.75", 80, 8206))
+        self.assertEqual((out[2]["host"], out[2]["port"], out[2]["listen_port"]), ("10.99.98.113", 8080, 8209))
+        self.assertEqual(out[1]["ha_entities"], "input_boolean.ost")
+        cam = bridge.Camera(out[1], "10.99.98.216")
+        self.assertEqual(cam.source_topics, set())
+        self.assertEqual(cam.verify_topics, bridge.BASIC_MOTION_TOPICS)
+
+
+class VerifyModeTest(unittest.TestCase):
+    def test_basic_motion_goes_to_ha_not_nvr(self):
+        fired = []
+        old = bridge.HA_EVENTS
+        bridge.HA_EVENTS = bridge.HAEvents()
+        bridge.HA_EVENTS.fire = lambda **d: fired.append(d)
+        try:
+            cam = bridge.Camera({"name": "Øst AI", "host": "10.99.98.75", "listen_port": 8206,
+                                 "source_topics": "none",
+                                 "verify_topics": "tns1:VideoSource/MotionAlarm"}, "10.99.98.216")
+            on = envelope("<tev:PullMessagesResponse>" + notif(
+                "tns1:VideoSource/MotionAlarm", "x", "State", "true") + "</tev:PullMessagesResponse>")
+            off = on.replace('Value="true"', 'Value="false"')
+            out = cam.translate_events(on)
+            cam.translate_events(on)
+            cam.translate_events(off)
+        finally:
+            bridge.HA_EVENTS = old
+        self.assertNotIn("MotionAlarm", out)
+        self.assertFalse(cam.aggregate())
+        self.assertEqual([(d["event_type"], d["state"]) for d in fired],
+                         [("onvif_ai_bridge_motion", True), ("onvif_ai_bridge_motion", False)])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
